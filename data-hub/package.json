@@ -7,8 +7,9 @@
     "dev": "node server.js"
   },
   "dependencies": {
-    "fastify": "^4.26.2",
+    "@field-elevate/shared-types": "file:../packages/shared-types",
     "axios": "^1.6.7",
+    "fastify": "^4.26.2",
     "redis": "^4.6.13"
   }
 }

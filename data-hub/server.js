@@ -2,6 +2,13 @@ import Fastify from 'fastify';
 import { createClient } from 'redis';
 import axios from 'axios';
 
+// Import Field Elevate types for IntelliSense and type checking
+/** @typedef {import('@field-elevate/shared-types').Trade} Trade */
+/** @typedef {import('@field-elevate/shared-types').TradeDebate} TradeDebate */
+/** @typedef {import('@field-elevate/shared-types').TradeParameters} TradeParameters */
+/** @typedef {import('@field-elevate/shared-types').SystemEvent} SystemEvent */
+/** @typedef {import('@field-elevate/shared-types').TradeStatus} TradeStatus */
+
 const fastify = Fastify({ logger: true });
 
 // Redis client
@@ -40,7 +47,10 @@ fastify.get('/', async (request, reply) => {
     endpoints: [
       '/health',
       '/api/market/:symbol',
-      '/api/prices/:symbol'
+      '/api/prices/:symbol',
+      '/api/trades',
+      '/api/trades/:id',
+      '/api/events'
     ]
   };
 });
@@ -83,6 +93,137 @@ fastify.get('/api/prices/:symbol', async (request, reply) => {
   }
   
   return { error: 'No data available for ' + symbol };
+});
+
+// NEW: Get all trades
+fastify.get('/api/trades', async (request, reply) => {
+  if (redis?.isReady) {
+    const tradeKeys = await redis.keys('trade:*');
+    const trades = [];
+
+    for (const key of tradeKeys) {
+      const tradeData = await redis.get(key);
+      if (tradeData) {
+        /** @type {Trade} */
+        const trade = JSON.parse(tradeData);
+        trades.push(trade);
+      }
+    }
+
+    return trades;
+  }
+
+  return [];
+});
+
+// NEW: Get trade by ID
+fastify.get('/api/trades/:id', async (request, reply) => {
+  const { id } = request.params;
+
+  if (redis?.isReady) {
+    const tradeData = await redis.get(`trade:${id}`);
+    if (tradeData) {
+      /** @type {Trade} */
+      const trade = JSON.parse(tradeData);
+      return trade;
+    }
+  }
+
+  reply.code(404);
+  return { error: 'Trade not found' };
+});
+
+// NEW: Create a new trade
+fastify.post('/api/trades', async (request, reply) => {
+  /** @type {Trade} */
+  const trade = {
+    id: `trade-${Date.now()}`,
+    status: 'pending',
+    proposerId: request.body.proposerId || 'system',
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    parameters: request.body.parameters
+  };
+
+  // Validate trade parameters
+  if (!trade.parameters?.asset || !trade.parameters?.side) {
+    reply.code(400);
+    return { error: 'Missing required trade parameters' };
+  }
+
+  // Store in Redis
+  if (redis?.isReady) {
+    await redis.setEx(
+      `trade:${trade.id}`,
+      3600, // Cache for 1 hour
+      JSON.stringify(trade)
+    );
+
+    // Emit trade proposed event
+    /** @type {SystemEvent} */
+    const event = {
+      id: `event-${Date.now()}`,
+      type: 'trade.proposed',
+      timestamp: new Date(),
+      data: trade
+    };
+
+    await redis.publish('field-elevate-events', JSON.stringify(event));
+  }
+
+  return trade;
+});
+
+// NEW: Update trade status
+fastify.patch('/api/trades/:id/status', async (request, reply) => {
+  const { id } = request.params;
+  /** @type {TradeStatus} */
+  const { status } = request.body;
+
+  if (redis?.isReady) {
+    const tradeData = await redis.get(`trade:${id}`);
+    if (tradeData) {
+      /** @type {Trade} */
+      const trade = JSON.parse(tradeData);
+      trade.status = status;
+      trade.updatedAt = new Date();
+
+      await redis.setEx(
+        `trade:${id}`,
+        3600,
+        JSON.stringify(trade)
+      );
+
+      return trade;
+    }
+  }
+
+  reply.code(404);
+  return { error: 'Trade not found' };
+});
+
+// NEW: Get system events
+fastify.get('/api/events', async (request, reply) => {
+  const { limit = 10 } = request.query;
+
+  if (redis?.isReady) {
+    const eventKeys = await redis.keys('event:*');
+    const events = [];
+
+    // Get latest events
+    for (const key of eventKeys.slice(-limit)) {
+      const eventData = await redis.get(key);
+      if (eventData) {
+        /** @type {SystemEvent} */
+        const event = JSON.parse(eventData);
+        events.push(event);
+      }
+    }
+
+    return events.reverse(); // Latest first
+  }
+
+  return [];
 });
 
 // Start server
